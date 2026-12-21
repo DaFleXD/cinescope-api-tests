@@ -9,8 +9,8 @@ pytestmark = pytest.mark.api
 class TestMoviesList:
     @pytest.mark.public
     @pytest.mark.smoke
-    def test_default_page(self, api_manager):
-        result = api_manager.movies_api.get_movies().json()
+    def test_default_page(self, guest_movies):
+        result = guest_movies.get_movies().json()
 
         assert result["page"] == 1
         assert result["pageSize"] == 10
@@ -19,32 +19,42 @@ class TestMoviesList:
     @pytest.mark.public
     @pytest.mark.regression
     @pytest.mark.parametrize("city", ["MSK", "SPB"])
-    def test_filter_by_city(self, api_manager, city):
+    def test_filter_by_city(self, guest_movies, city):
         params = {"locations": [city], "pageSize": 5}
-        result = api_manager.movies_api.get_movies(params).json()
+        result = guest_movies.get_movies(params).json()
 
         assert result["movies"], f"На стенде нет фильмов для города {city}"
-        assert {movie["location"] for movie in result["movies"]} == {city}
+        for movie in result["movies"]:
+            assert movie["location"] == city
 
     @pytest.mark.public
     @pytest.mark.smoke
     @pytest.mark.parametrize("page_size", [1, 20])
-    def test_pagination(self, api_manager, page_size):
-        params = {"page": 2, "pageSize": page_size}
-        result = api_manager.movies_api.get_movies(params).json()
+    def test_second_page(self, guest_movies, page_size):
+        # Новые фильмы на общем стенде должны попадать в конец списка.
+        params = {"pageSize": page_size, "createdAt": "asc"}
+        first = guest_movies.get_movies({**params, "page": 1}).json()
+        second = guest_movies.get_movies({**params, "page": 2}).json()
 
-        assert result["page"] == params["page"]
-        assert result["pageSize"] == page_size
-        assert result["count"] >= 0
-        assert result["pageCount"] == ceil(result["count"] / page_size)
-        offset = (result["page"] - 1) * page_size
-        expected_size = min(page_size, max(0, result["count"] - offset))
-        movies = result["movies"]
-        assert len(movies) == expected_size
-        assert len({movie["id"] for movie in movies}) == expected_size
+        assert first["page"] == 1
+        assert second["page"] == 2
+        assert second["pageSize"] == page_size
+        assert second["count"] >= 0
+        assert second["pageCount"] == ceil(second["count"] / page_size)
+
+        remaining = max(0, second["count"] - page_size)
+        assert len(first["movies"]) == min(page_size, first["count"])
+        assert len(second["movies"]) == min(page_size, remaining)
+
+        first_ids = {movie["id"] for movie in first["movies"]}
+        second_ids = {movie["id"] for movie in second["movies"]}
+        assert len(first_ids) == len(first["movies"])
+        assert len(second_ids) == len(second["movies"])
+        repeated = first_ids & second_ids
+        assert not repeated, f"На обе страницы попали фильмы с ID {repeated}"
 
     @pytest.mark.regression
-    def test_combined_filters(self, api_manager, created_movie, movie_data):
+    def test_combined_filters(self, guest_movies, created_movie, movie_data):
         price = movie_data["price"]
         params = {
             "minPrice": price - 1,
@@ -56,10 +66,11 @@ class TestMoviesList:
             "pageSize": 5,
         }
 
-        result = api_manager.movies_api.get_movies(params).json()
+        result = guest_movies.get_movies(params).json()
         movies = result["movies"]
 
-        assert created_movie["id"] in [movie["id"] for movie in movies]
+        movie_ids = [movie["id"] for movie in movies]
+        assert created_movie["id"] in movie_ids, "Созданный фильм не попал в выдачу"
         assert len(movies) <= params["pageSize"]
         for movie in movies:
             assert params["minPrice"] <= movie["price"] <= params["maxPrice"]
@@ -70,9 +81,11 @@ class TestMoviesList:
     @pytest.mark.public
     @pytest.mark.regression
     @pytest.mark.parametrize("order", ["asc", "desc"])
-    def test_sort_by_creation_time(self, api_manager, order):
-        result = api_manager.movies_api.get_movies({"createdAt": order}).json()
-        dates = [datetime.fromisoformat(m["createdAt"]) for m in result["movies"]]
+    def test_sort_by_creation_time(self, guest_movies, order):
+        result = guest_movies.get_movies({"createdAt": order}).json()
+        dates = [
+            datetime.fromisoformat(movie["createdAt"]) for movie in result["movies"]
+        ]
 
         assert len(dates) >= 2, "Для проверки сортировки нужны хотя бы два фильма"
         assert dates == sorted(dates, reverse=order == "desc")
@@ -92,8 +105,8 @@ class TestInvalidMoviesQuery:
             pytest.param({"minPrice": 300, "maxPrice": 100}, id="inverted-prices"),
         ],
     )
-    def test_invalid_query(self, api_manager, params):
-        response = api_manager.movies_api.get_movies(params, expected_status=400)
+    def test_invalid_query(self, guest_movies, params):
+        response = guest_movies.get_movies(params, expected_status=400)
         error = response.json()
 
         assert error["statusCode"] == 400

@@ -11,9 +11,13 @@ from data.movie import MovieData
 
 @pytest.fixture(scope="session")
 def api_manager():
-    """Публичная сессия никогда не получает токен."""
     with Session() as session:
         yield ApiManager(session)
+
+
+@pytest.fixture(scope="session")
+def guest_movies(api_manager):
+    return api_manager.movies_api
 
 
 @pytest.fixture(scope="session")
@@ -28,6 +32,7 @@ def admin_movies():
             pytrace=False,
         )
 
+    # Логин меняет заголовки всей сессии, поэтому у админа она отдельная.
     with Session() as session:
         manager = ApiManager(session)
         manager.auth_api.authenticate({"email": email, "password": password})
@@ -52,7 +57,7 @@ def created_movie(admin_movies, movie_data):
     try:
         yield movie
     finally:
-        # В сценариях удаления тест уже мог удалить свою запись.
+        # Если фильм удалил сам тест, повторный DELETE вернёт 404.
         admin_movies.delete_movie(movie["id"], expected_status=(200, 404))
 
 
